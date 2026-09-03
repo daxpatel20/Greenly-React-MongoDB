@@ -2,6 +2,10 @@
 
 ## Run project
 
+npm install
+npm start
+http://localhost:5000
+
 1. Start MongoDB on your computer.
 2. Open this project folder in VS Code terminal.
 3. Run:
