@@ -8,6 +8,8 @@
 
 ```bash
 npm i
+npm start
+http://localhost:5000
 node index.js
 ```
 
