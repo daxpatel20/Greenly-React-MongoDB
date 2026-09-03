@@ -91,6 +91,9 @@ function App() {
   const [loading, setLoading] = useState(true);
   const [menuOpen, setMenuOpen] = useState(false);
   const [testimonials, setTestimonials] = useState([]);
+  const [pendingProductId, setPendingProductId] = useState(null);
+  const [pendingWishlistId, setPendingWishlistId] = useState(null);
+  const [visibleCount, setVisibleCount] = useState(8);
 
   const notify = (message) => { setToast(message); window.setTimeout(() => setToast(''), 2600); };
   useEffect(() => {
@@ -102,9 +105,39 @@ function App() {
 
   const saveCart = async (next) => { setCart(next); if (user) await api('/account/cart', { method: 'PUT', body: JSON.stringify({ cart: next }) }); };
   const saveWishlist = async (next) => { setWishlist(next); if (user) await api('/account/wishlist', { method: 'PUT', body: JSON.stringify({ wishlist: next }) }); };
-  const addCart = async (id) => { const item = cart.find(row => row.productId === id); const next = item ? cart.map(row => row.productId === id ? { ...row, qty: row.qty + 1 } : row) : [...cart, { productId: id, qty: 1 }]; await saveCart(next); notify('Added to your basket'); };
+  const addCart = async (id) => {
+    if (!user) {
+      setPendingProductId(id);
+      setModal('auth');
+      notify('Please login first to add fresh products');
+      return;
+    }
+    const item = cart.find(row => row.productId === id);
+    const next = item ? cart.map(row => row.productId === id ? { ...row, qty: row.qty + 1 } : row) : [...cart, { productId: id, qty: 1 }];
+    try {
+      await saveCart(next);
+      notify('Added to your basket');
+    } catch (error) {
+      notify(error.message);
+    }
+  };
   const changeQty = (id, change) => saveCart(cart.map(row => row.productId === id ? { ...row, qty: row.qty + change } : row).filter(row => row.qty > 0));
-  const toggleWish = async (id) => { const has = wishlist.includes(id); const next = has ? wishlist.filter(item => item !== id) : [...wishlist, id]; await saveWishlist(next); notify(has ? 'Removed from wishlist' : 'Saved to wishlist'); };
+  const toggleWish = async (id) => {
+    if (!user) {
+      setPendingWishlistId(id);
+      setModal('auth');
+      notify('Please login first to save favourites');
+      return;
+    }
+    const has = wishlist.includes(id);
+    const next = has ? wishlist.filter(item => item !== id) : [...wishlist, id];
+    try {
+      await saveWishlist(next);
+      notify(has ? 'Removed from favourites' : 'Added to favourites');
+    } catch (error) {
+      notify(error.message);
+    }
+  };
 
   const visible = useMemo(() => {
     const searched = PRODUCTS.filter(product => {
@@ -115,6 +148,11 @@ function App() {
     return searched.sort((a, b) => sort === 'price-low' ? priceOf(a) - priceOf(b) : sort === 'price-high' ? priceOf(b) - priceOf(a) : sort === 'rating' ? b.rating - a.rating : b.reviews - a.reviews);
   }, [filter, query, sort]);
 
+  useEffect(() => { setVisibleCount(8); }, [filter, query, sort]);
+
+  const displayedProducts = filter === 'all' ? visible.slice(0, visibleCount) : visible;
+  const canShowMore = filter === 'all' && visibleCount < visible.length;
+
   const detailedCart = cart.map(row => ({ ...row, product: PRODUCTS.find(product => product.id === row.productId) })).filter(row => row.product);
   const subtotal = detailedCart.reduce((sum, row) => sum + priceOf(row.product) * row.qty, 0);
   const delivery = subtotal === 0 || subtotal >= FREE_DELIVERY_THRESHOLD ? 0 : DELIVERY_FEE;
@@ -122,7 +160,37 @@ function App() {
   const total = subtotal + delivery - discount;
   const cartCount = cart.reduce((sum, row) => sum + row.qty, 0);
 
-  const loginDone = (data) => { setUser(data.user); setCart(data.cart || []); setWishlist(data.wishlist || []); setAddresses(data.addresses || []); setOrders(data.orders || []); setModal(null); notify(`Welcome, ${data.user.name}`); };
+  const loginDone = async (data) => {
+    setUser(data.user);
+    let nextCart = data.cart || [];
+    let nextWishlist = data.wishlist || [];
+    const shouldAddCart = pendingProductId;
+    const shouldAddFavourite = pendingWishlistId;
+    setAddresses(data.addresses || []);
+    setOrders(data.orders || []);
+
+    if (shouldAddCart) {
+      const found = nextCart.find(row => row.productId === shouldAddCart);
+      nextCart = found
+        ? nextCart.map(row => row.productId === shouldAddCart ? { ...row, qty: row.qty + 1 } : row)
+        : [...nextCart, { productId: shouldAddCart, qty: 1 }];
+      try { await api('/account/cart', { method: 'PUT', body: JSON.stringify({ cart: nextCart }) }); } catch (error) { notify(error.message); }
+    }
+
+    if (shouldAddFavourite && !nextWishlist.includes(shouldAddFavourite)) {
+      nextWishlist = [...nextWishlist, shouldAddFavourite];
+      try { await api('/account/wishlist', { method: 'PUT', body: JSON.stringify({ wishlist: nextWishlist }) }); } catch (error) { notify(error.message); }
+    }
+
+    setPendingProductId(null);
+    setPendingWishlistId(null);
+    setCart(nextCart);
+    setWishlist(nextWishlist);
+    setModal(null);
+    if (shouldAddCart) notify(`Welcome, ${data.user.name}! Product added to basket.`);
+    else if (shouldAddFavourite) notify(`Welcome, ${data.user.name}! Added to favourites.`);
+    else notify(`Welcome, ${data.user.name}`);
+  };
   const logout = async () => { await api('/auth/logout', { method: 'POST' }); setUser(null); setCart([]); setWishlist([]); setAddresses([]); setOrders([]); setModal(null); notify('Logged out successfully'); };
   const openFilter = (name) => { setFilter(name); setMenuOpen(false); document.querySelector('#shop')?.scrollIntoView({ behavior: 'smooth' }); };
 
@@ -138,17 +206,17 @@ function App() {
         <nav className={menuOpen ? 'nav open' : 'nav'}><a href="#home">Home</a><button onClick={() => openFilter('all')}>Shop</button><button onClick={() => openFilter('fruit')}>Fruits</button><button onClick={() => openFilter('vegetable')}>Vegetables</button><a href="#testimonials">Reviews</a><a href="#creators">Creators</a><a href="#about">About</a></nav>
         <div className="search"><span>⌕</span><input value={query} onChange={e => setQuery(e.target.value)} onFocus={() => document.querySelector('#shop')?.scrollIntoView({ behavior: 'smooth' })} placeholder="Search fresh produce" /></div>
         <div className="header-actions">
-          <button title="Wishlist" onClick={() => setModal('wishlist')}>♡<i>{wishlist.length || ''}</i></button>
-          <button title="Account" onClick={() => setModal(user ? 'account' : 'auth')}>♙</button>
-          <button title="Cart" onClick={() => setModal('cart')}>🛒<i>{cartCount || ''}</i></button>
+          <button title="Cart" onClick={() => setModal('cart')}>🛒{cartCount > 0 && <i>{cartCount}</i>}</button>
+          <button title="Favourites" onClick={() => user ? setModal('wishlist') : setModal('auth')}>♡{wishlist.length > 0 && <i>{wishlist.length}</i>}</button>
+          <button className={user ? 'user-avatar-button' : ''} title={user ? user.name : 'Login / Create account'} onClick={() => setModal(user ? 'account' : 'auth')}>{user ? <span>{user.name.charAt(0).toUpperCase()}</span> : '♙'}</button>
         </div>
       </div>
     </header>
 
     <main>
       <section className="hero" id="home">
-        <div className="hero-content"><span className="eyebrow">Harvested today. Delivered today.</span><h1>Fresh food,<br /><em>without the wait.</em></h1><p>Discover hand-picked fruits and vegetables sourced directly from trusted local farms. Better taste, honest prices, and faster delivery.</p><div className="hero-buttons"><button className="primary-btn" onClick={() => openFilter('all')}>Shop fresh now</button><a href="#about" className="secondary-link">See how it works →</a></div><div className="trust-row"><div><strong>50+</strong><span>Fresh products</span></div><div><strong>24 hrs</strong><span>Farm to doorstep</span></div><div><strong>4.8/5</strong><span>Customer rating</span></div></div></div>
-        <div className="hero-visual"><div className="visual-glow"></div><div className="produce-bowl">🥦<span>🍎</span><span>🥕</span><span>🍅</span><span>🥑</span><span>🍊</span></div><div className="floating-card"><b>100% Fresh</b><span>No long cold storage</span></div></div>
+        <div className="hero-content"><span className="eyebrow">Fresh from farms • Made for your family</span><h1>Nature's best,<br /><em>delivered fresh.</em></h1><p>Shop colourful fruits and farm-fresh vegetables with a clean, simple experience. Login once, fill your basket, and enjoy freshness at your doorstep.</p><div className="hero-buttons"><button className="primary-btn" onClick={() => openFilter('all')}>Explore fresh market</button><a href="#about" className="secondary-link">Why Greenly →</a></div><div className="trust-row"><div><strong>50+</strong><span>Fresh products</span></div><div><strong>24 hrs</strong><span>Farm to doorstep</span></div><div><strong>4.8/5</strong><span>Customer rating</span></div></div></div>
+        <div className="hero-visual"><div className="visual-glow"></div><div className="produce-bowl">🧺<span>🍎</span><span>🥬</span><span>🥕</span><span>🍊</span></div><div className="floating-card"><b>100% Fresh</b><span>Picked with care, delivered with love</span></div></div>
       </section>
 
       <section className="benefits"><div>🚚 <span><b>Fast delivery</b><small>Same-day slots available</small></span></div><div>🌱 <span><b>Farm sourced</b><small>Direct from trusted growers</small></span></div><div>↩ <span><b>Easy replacement</b><small>Quality issue? We help quickly</small></span></div><div>🔒 <span><b>Secure checkout</b><small>Cash, card, and UPI</small></span></div></section>
@@ -156,7 +224,7 @@ function App() {
       <section className="section categories"><div className="section-heading"><div><span className="eyebrow">Shop smarter</span><h2>Browse by category</h2></div><p>Everything you need for a healthier kitchen.</p></div><div className="category-grid">{CATEGORIES.map(category => <button key={category.key} className={filter === category.key ? 'category active' : 'category'} onClick={() => openFilter(category.key)}><span>{category.icon}</span><div><h3>{category.label}</h3><p>{category.desc}</p></div><b>→</b></button>)}</div></section>
 
       <section className="section shop" id="shop"><div className="section-heading"><div><span className="eyebrow">Our fresh collection</span><h2>Pick your favourites</h2></div><p>{visible.length} products available</p></div><div className="shop-tools"><div className="chips">{[['all','All'],['fruit','Fruits'],['vegetable','Vegetables'],['organic','Organic'],['deal','Deals']].map(([key,label]) => <button key={key} className={filter === key ? 'active' : ''} onClick={() => setFilter(key)}>{label}</button>)}</div><select value={sort} onChange={e => setSort(e.target.value)}><option value="popular">Most popular</option><option value="rating">Top rated</option><option value="price-low">Price: low to high</option><option value="price-high">Price: high to low</option></select></div>
-        {visible.length ? <div className="product-grid">{visible.map(product => <article className="product-card" key={product.id}><div className="product-image"><span className="product-emoji">{product.icon}</span>{product.deal > 0 && <b className="sale">-{product.deal}%</b>}<button className={wishlist.includes(product.id) ? 'heart active' : 'heart'} onClick={() => toggleWish(product.id)}>♥</button></div><div className="product-info"><div className="product-meta"><span>{product.organic ? 'Organic' : 'Farm fresh'}</span><small>★ {product.rating} ({product.reviews})</small></div><h3>{product.name}</h3><p>{product.desc}</p><div className="price-row"><div><strong>{money(priceOf(product))}</strong><span> / {product.unit}</span>{product.deal > 0 && <del>{money(product.price)}</del>}</div><button onClick={() => addCart(product.id)}>Add</button></div></div></article>)}</div> : <EmptyState icon="🔎" title="No products found" text="Try another search or category." />}
+        {visible.length ? <><div className="product-grid">{displayedProducts.map(product => <article className="product-card" key={product.id}><div className="product-image"><span className="product-emoji">{product.icon}</span>{product.deal > 0 && <b className="sale">-{product.deal}%</b>}<button className={wishlist.includes(product.id) ? 'heart active' : 'heart'} onClick={() => toggleWish(product.id)}>♥</button></div><div className="product-info"><div className="product-meta"><span>{product.organic ? 'Organic' : 'Farm fresh'}</span><small>★ {product.rating} ({product.reviews})</small></div><h3>{product.name}</h3><p>{product.desc}</p><div className="price-row"><div><strong>{money(priceOf(product))}</strong><span> / {product.unit}</span>{product.deal > 0 && <del>{money(product.price)}</del>}</div><button onClick={() => addCart(product.id)}>Add</button></div></div></article>)}</div>{canShowMore && <div className="show-more-wrap"><button className="show-more-btn" onClick={() => setVisibleCount(count => count + 8)}>Show More <span>↓</span></button><small>Showing {displayedProducts.length} of {visible.length} products</small></div>}</> : <EmptyState icon="🔎" title="No products found" text="Try another search or category." />}
       </section>
 
 
